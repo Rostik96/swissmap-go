@@ -24,3 +24,8 @@ func newGroup() group {
 	}
 	return g
 }
+
+func splitHash(hash uint64) (h1 uint64, h2 byte) {
+	// Старшие 57 бит задают начальную группу, младшие 7 дают отпечаток.
+	return hash >> 7, byte(hash & ctrlH2Mask)
+}
