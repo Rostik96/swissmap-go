@@ -58,3 +58,66 @@ func TestProbeSequence(t *testing.T) {
 		})
 	}
 }
+
+func TestTableGet(t *testing.T) {
+	const (
+		h2      = 0x2b
+		keyHash = 3<<7 | h2 // Порядок обхода групп: 3 → 0 → 2 → 1.
+	)
+
+	fillGroup := func(t *table, groupIndex int) {
+		g := &t.groups[groupIndex]
+		for i := range g.ctrl {
+			g.ctrl[i] = 0
+			g.slots[i] = slot{key: strconv.Itoa(groupIndex*groupSize + i)}
+		}
+	}
+
+	t.Run("finds key with matching fingerprint in partly empty group", func(t *testing.T) {
+		tbl := newTable(4)
+		g := &tbl.groups[3]
+		g.ctrl[1] = h2
+		g.slots[1] = slot{key: "alpha", value: 10}
+		g.ctrl[5] = h2
+		g.slots[5] = slot{key: "beta", value: 0}
+
+		if value, found := tbl.get("beta", keyHash); value != 0 || !found {
+			t.Errorf("get(beta) = (%d, %t), want (0, true)", value, found)
+		}
+	})
+
+	t.Run("probes past full groups", func(t *testing.T) {
+		tbl := newTable(4)
+		fillGroup(tbl, 3)
+		fillGroup(tbl, 0)
+		tbl.groups[2].ctrl[0] = h2
+		tbl.groups[2].slots[0] = slot{key: "beta", value: 20}
+
+		if value, found := tbl.get("beta", keyHash); value != 20 || !found {
+			t.Errorf("get(beta) = (%d, %t), want (20, true)", value, found)
+		}
+	})
+
+	t.Run("stops at first group with an empty slot", func(t *testing.T) {
+		tbl := newTable(4)
+		fillGroup(tbl, 3)
+		// Намеренно кладём beta за пустой группой 0, чтобы заметить лишний шаг.
+		tbl.groups[2].ctrl[0] = h2
+		tbl.groups[2].slots[0] = slot{key: "beta", value: 20}
+
+		if value, found := tbl.get("beta", keyHash); value != 0 || found {
+			t.Errorf("get(beta) = (%d, %t), want (0, false)", value, found)
+		}
+	})
+
+	t.Run("returns missing when all groups are full", func(t *testing.T) {
+		tbl := newTable(4)
+		for groupIndex := range tbl.groups {
+			fillGroup(tbl, groupIndex)
+		}
+
+		if value, found := tbl.get("beta", keyHash); value != 0 || found {
+			t.Errorf("get(beta) = (%d, %t), want (0, false)", value, found)
+		}
+	})
+}

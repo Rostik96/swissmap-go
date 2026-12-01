@@ -36,3 +36,19 @@ func (p *probeSeq) next() {
 	p.step++
 	p.index = (p.index + p.step) % p.groupsCount
 }
+
+func (t *table) get(key string, keyHash uint64) (int, bool) {
+	h1, h2 := splitHash(keyHash)
+	probeSeq := t.newProbeSeq(h1)
+	for range t.groups {
+		group := t.groups[probeSeq.index]
+		if i, ok := group.find(key, h2); ok {
+			return group.slots[i].value, true
+		}
+		if _, ok := group.firstEmpty(); ok {
+			return 0, false
+		}
+		probeSeq.next()
+	}
+	return 0, false
+}
