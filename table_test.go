@@ -121,3 +121,21 @@ func TestTableGet(t *testing.T) {
 		}
 	})
 }
+
+func TestTableTryPutUpdatesSecondKeyWithSameFingerprint(t *testing.T) {
+	const keyHash = 42
+	tbl := newTable(1)
+	tbl.tryPut("alpha", 1, keyHash)
+	tbl.tryPut("beta", 2, keyHash)
+
+	if !tbl.tryPut("beta", 3, keyHash) {
+		t.Fatal("could not update beta")
+	}
+
+	if value, found := tbl.get("beta", keyHash); value != 3 || !found {
+		t.Errorf("get(beta) = (%d, %t), want (3, true)", value, found)
+	}
+	if tbl.size != 2 {
+		t.Errorf("size after updating beta = %d, want 2", tbl.size)
+	}
+}

@@ -2,6 +2,7 @@ package main
 
 type table struct {
 	groups []group
+	size   int
 }
 
 func newTable(groupCount int) *table {
@@ -51,4 +52,24 @@ func (t *table) get(key string, keyHash uint64) (int, bool) {
 		probeSeq.next()
 	}
 	return 0, false
+}
+
+func (t *table) tryPut(key string, value int, keyHash uint64) bool {
+	h1, h2 := splitHash(keyHash)
+	probeSeq := t.newProbeSeq(h1)
+	for range t.groups {
+		group := &t.groups[probeSeq.index]
+		if i, ok := group.find(key, h2); ok {
+			group.slots[i].value = value
+			return true
+		}
+		if i, ok := group.firstEmpty(); ok {
+			group.ctrl[i] = h2
+			group.slots[i] = slot{key: key, value: value}
+			t.size++
+			return true
+		}
+		probeSeq.next()
+	}
+	return false
 }
