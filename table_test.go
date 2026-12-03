@@ -139,3 +139,113 @@ func TestTableTryPutUpdatesSecondKeyWithSameFingerprint(t *testing.T) {
 		t.Errorf("size after updating beta = %d, want 2", tbl.size)
 	}
 }
+
+func TestTableTryPutAfterDelete(t *testing.T) {
+	const (
+		h2      = 0x2b
+		keyHash = 7<<7 | h2
+	)
+
+	fill := func(t *testing.T, tbl *table, count int) {
+		t.Helper()
+		for i := range count {
+			if !tbl.tryPut(strconv.Itoa(i), i, keyHash) {
+				t.Fatalf("tryPut(%d) returned false", i)
+			}
+		}
+	}
+
+	t.Run("updates key beyond deleted slot without duplicating it", func(t *testing.T) {
+		tbl := newTable(8)
+		fill(t, tbl, groupSize)
+		if !tbl.tryPut("beta", 20, keyHash) {
+			t.Fatal("could not insert beta in the next group")
+		}
+		if !tbl.delete("0", keyHash) {
+			t.Fatal("could not delete the first key")
+		}
+		if !tbl.tryPut("beta", 42, keyHash) {
+			t.Fatal("could not update beta")
+		}
+		if value, found := tbl.get("beta", keyHash); value != 42 || !found {
+			t.Fatalf("get(beta) = (%d, %t), want (42, true)", value, found)
+		}
+		if !tbl.delete("beta", keyHash) {
+			t.Fatal("could not delete beta")
+		}
+		if value, found := tbl.get("beta", keyHash); value != 0 || found {
+			t.Errorf("get(beta) after delete = (%d, %t), want (0, false)", value, found)
+		}
+	})
+
+	t.Run("reuses deleted slot when there are no empty slots", func(t *testing.T) {
+		tbl := newTable(8)
+		capacity := len(tbl.groups) * groupSize
+		fill(t, tbl, capacity)
+		if tbl.tryPut("beta", 42, keyHash) {
+			t.Fatal("tryPut(beta) succeeded in a full table")
+		}
+		if tbl.size != capacity {
+			t.Errorf("size after failed insert = %d, want %d", tbl.size, capacity)
+		}
+		if !tbl.delete("0", keyHash) {
+			t.Fatal("could not delete the first key")
+		}
+		if !tbl.tryPut("beta", 42, keyHash) {
+			t.Fatal("tryPut(beta) did not reuse the deleted slot")
+		}
+		if value, found := tbl.get("beta", keyHash); value != 42 || !found {
+			t.Errorf("get(beta) = (%d, %t), want (42, true)", value, found)
+		}
+		if tbl.size != capacity {
+			t.Errorf("size after reusing deleted slot = %d, want %d", tbl.size, capacity)
+		}
+	})
+
+	t.Run("prefers deleted slot over empty in the same group", func(t *testing.T) {
+		tbl := newTable(8)
+		fill(t, tbl, 2)
+		if !tbl.delete("1", keyHash) {
+			t.Fatal("could not delete the second key")
+		}
+		if value, found := tbl.get("0", keyHash); value != 0 || !found {
+			t.Fatalf("get(0) = (%d, %t), want (0, true)", value, found)
+		}
+		if !tbl.tryPut("beta", 42, keyHash) {
+			t.Fatal("could not insert beta")
+		}
+		g := &tbl.groups[7]
+		if index, found := g.find("beta", h2); index != 1 || !found {
+			t.Errorf("find(beta) = (%d, %t), want (1, true)", index, found)
+		}
+		if tbl.size != 2 {
+			t.Errorf("size after reusing deleted slot = %d, want 2", tbl.size)
+		}
+	})
+}
+
+func TestTableTombstones(t *testing.T) {
+	const keyHash = 42
+	tbl := newTable(2)
+	check := func(operation string, want int) {
+		t.Helper()
+		if tbl.tombstones != want {
+			t.Fatalf("after %s: tombstones = %d, want %d", operation, tbl.tombstones, want)
+		}
+	}
+
+	tbl.tryPut("alpha", 1, keyHash)
+	check("insert", 0)
+	tbl.delete("alpha", keyHash)
+	check("delete", 1)
+	tbl.delete("alpha", keyHash)
+	check("repeat delete", 1)
+
+	const otherGroupHash = keyHash + (1 << 7)
+	tbl.tryPut("beta", 2, otherGroupHash)
+	check("insert in another group", 1)
+	tbl.tryPut("beta", 3, otherGroupHash)
+	check("update", 1)
+	tbl.tryPut("gamma", 4, keyHash)
+	check("reuse deleted slot", 0)
+}

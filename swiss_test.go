@@ -64,3 +64,43 @@ func TestGroupFindEmptyGroup(t *testing.T) {
 		t.Errorf("find(\"\", 0) = (%d, %t), want (0, false)", index, found)
 	}
 }
+
+func TestGroupFirstEmptyAndDeleted(t *testing.T) {
+	tests := []struct {
+		name        string
+		ctrl        [groupSize]byte
+		wantEmpty   int
+		wantDeleted int
+	}{
+		{
+			name:        "returns the lowest matching indices",
+			ctrl:        [groupSize]byte{0, ctrlDeleted, 0, ctrlEmpty, ctrlDeleted, 0, 0, ctrlEmpty},
+			wantEmpty:   3,
+			wantDeleted: 1,
+		},
+		{
+			name:        "finds empty in the last slot",
+			ctrl:        [groupSize]byte{0, 0, 0, 0, 0, 0, 0, ctrlEmpty},
+			wantEmpty:   7,
+			wantDeleted: -1,
+		},
+		{
+			name:        "finds deleted in slot zero",
+			ctrl:        [groupSize]byte{ctrlDeleted},
+			wantEmpty:   -1,
+			wantDeleted: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := group{ctrl: tt.ctrl}
+			if i, ok := g.firstEmpty(); ok != (tt.wantEmpty >= 0) || ok && i != tt.wantEmpty {
+				t.Errorf("firstEmpty() = (%d, %t), want index %d (-1 means absent)", i, ok, tt.wantEmpty)
+			}
+			if i, ok := g.firstDeleted(); ok != (tt.wantDeleted >= 0) || ok && i != tt.wantDeleted {
+				t.Errorf("firstDeleted() = (%d, %t), want index %d (-1 means absent)", i, ok, tt.wantDeleted)
+			}
+		})
+	}
+}

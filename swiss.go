@@ -1,9 +1,10 @@
 package main
 
 const (
-	groupSize  = 8
-	ctrlEmpty  = 0x80 // 1000_0000 — пустой слот.
-	ctrlH2Mask = 0x7f // 0111_1111 — маска семи младших битов.
+	groupSize   = 8
+	ctrlDeleted = 0xfe
+	ctrlEmpty   = 0x80 // 1000_0000 — пустой слот.
+	ctrlH2Mask  = 0x7f // 0111_1111 — маска семи младших битов.
 
 )
 
@@ -13,6 +14,8 @@ type group struct {
 }
 
 type slot struct {
+	keyHash uint64
+
 	key   string
 	value int
 }
@@ -42,6 +45,15 @@ func (g *group) find(key string, h2 byte) (int, bool) {
 func (g *group) firstEmpty() (int, bool) {
 	for i, ctrl := range g.ctrl {
 		if ctrl == ctrlEmpty {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+func (g *group) firstDeleted() (int, bool) {
+	for i, ctrl := range g.ctrl {
+		if ctrl == ctrlDeleted {
 			return i, true
 		}
 	}
