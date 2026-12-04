@@ -1,5 +1,10 @@
 package main
 
+const (
+	maxAvgGroupLoad           = groupSize - 1
+	tombstoneCleanupThreshold = 25
+)
+
 type table struct {
 	groups     []group
 	size       int
@@ -21,6 +26,10 @@ func (t *table) groupsCount() int {
 	return len(t.groups)
 }
 
+func (t *table) capacity() int {
+	return t.groupsCount() * groupSize
+}
+
 type probeSeq struct {
 	groupsCount uint64
 	index       uint64
@@ -37,6 +46,24 @@ func (t *table) newProbeSeq(seed uint64) probeSeq {
 func (p *probeSeq) next() {
 	p.step++
 	p.index = (p.index + p.step) % p.groupsCount
+}
+
+func (t *table) rebuild(groupCount int) {
+	tmpT := newTable(groupCount)
+	for _, group := range t.groups {
+		for i, fingerprint := range group.ctrl {
+			if fingerprint == ctrlEmpty || fingerprint == ctrlDeleted {
+				continue
+			}
+			slot := group.slots[i]
+			tmpT.tryPut(slot.key, slot.value, slot.keyHash)
+		}
+	}
+	if t.size != tmpT.size {
+		panic("size mismatch")
+	}
+	t.groups = tmpT.groups
+	t.tombstones = 0
 }
 
 func (t *table) get(key string, keyHash uint64) (int, bool) {
@@ -73,6 +100,15 @@ func (d deleted) tryFill(keyHash uint64, key string, value int, keyFingerprint b
 
 func (d deleted) isNotInitialized() bool {
 	return d.table == nil
+}
+
+func (t *table) cleanupTombstonesIfNeeded(loadLimit int) {
+	tooFewEmptySlots := t.size+t.tombstones > loadLimit
+	minTombstonesForCleanup := t.capacity() * tombstoneCleanupThreshold / 100
+	tooManyTombstones := t.tombstones >= minTombstonesForCleanup
+	if tooFewEmptySlots && tooManyTombstones {
+		t.rebuild(t.groupsCount())
+	}
 }
 
 func (t *table) tryPut(key string, value int, keyHash uint64) bool {
