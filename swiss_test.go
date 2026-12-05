@@ -2,30 +2,46 @@ package main
 
 import "testing"
 
-func TestNewGroupMarksEverySlotEmpty(t *testing.T) {
-	g := newGroup()
-	for i, ctrl := range g.ctrl {
-		if ctrl != ctrlEmpty {
-			t.Errorf("ctrl[%d] = %#02x, want %#02x", i, ctrl, ctrlEmpty)
-		}
-	}
-}
-
-func TestSplitHash(t *testing.T) {
+func TestGroupMatchCtrl(t *testing.T) {
 	tests := []struct {
-		hash uint64
-		h1   uint64
+		name string
+		ctrl [groupSize]byte
 		h2   byte
+		want uint64
 	}{
-		{hash: 0x0280, h1: 5, h2: 0},
-		{hash: 0x02ab, h1: 5, h2: 0x2b},
-		{hash: 0x02ff, h1: 5, h2: 0x7f},
+		{
+			name: "matches first and last slots",
+			ctrl: [groupSize]byte{0x2b, ctrlEmpty, 0x2c, ctrlDeleted, 0x01, 0x00, 0x7f, 0x2b},
+			h2:   0x2b,
+			want: 0x8000_0000_0000_0080,
+		},
+		{
+			name: "rejects neighbors that differ in one bit",
+			ctrl: [groupSize]byte{0x7e, 0x7f, ctrlDeleted, ctrlEmpty},
+			h2:   0x7e,
+			want: 0x80,
+		},
+		{
+			name: "no matches in an empty group",
+			ctrl: newGroup().ctrl,
+			h2:   0,
+			want: 0,
+		},
+		{
+			name: "all slots match a zero fingerprint",
+			ctrl: [groupSize]byte{},
+			h2:   0,
+			want: 0x8080_8080_8080_8080,
+		},
 	}
+
 	for _, tt := range tests {
-		h1, h2 := splitHash(tt.hash)
-		if h1 != tt.h1 || h2 != tt.h2 {
-			t.Errorf("splitHash(%#x) = (%d, %#02x), want (%d, %#02x)", tt.hash, h1, h2, tt.h1, tt.h2)
-		}
+		t.Run(tt.name, func(t *testing.T) {
+			g := group{ctrl: tt.ctrl}
+			if got := g.matchCtrl(tt.h2); got != tt.want {
+				t.Errorf("matchCtrl(%#02x) = %#018x, want %#018x", tt.h2, got, tt.want)
+			}
+		})
 	}
 }
 
@@ -102,5 +118,32 @@ func TestGroupFirstEmptyAndDeleted(t *testing.T) {
 				t.Errorf("firstDeleted() = (%d, %t), want index %d (-1 means absent)", i, ok, tt.wantDeleted)
 			}
 		})
+	}
+}
+
+func TestNewGroupMarksEverySlotEmpty(t *testing.T) {
+	g := newGroup()
+	for i, ctrl := range g.ctrl {
+		if ctrl != ctrlEmpty {
+			t.Errorf("ctrl[%d] = %#02x, want %#02x", i, ctrl, ctrlEmpty)
+		}
+	}
+}
+
+func TestSplitHash(t *testing.T) {
+	tests := []struct {
+		hash uint64
+		h1   uint64
+		h2   byte
+	}{
+		{hash: 0x0280, h1: 5, h2: 0},
+		{hash: 0x02ab, h1: 5, h2: 0x2b},
+		{hash: 0x02ff, h1: 5, h2: 0x7f},
+	}
+	for _, tt := range tests {
+		h1, h2 := splitHash(tt.hash)
+		if h1 != tt.h1 || h2 != tt.h2 {
+			t.Errorf("splitHash(%#x) = (%d, %#02x), want (%d, %#02x)", tt.hash, h1, h2, tt.h1, tt.h2)
+		}
 	}
 }

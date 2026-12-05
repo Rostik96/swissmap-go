@@ -1,11 +1,15 @@
 package main
 
+import (
+	"encoding/binary"
+	"math/bits"
+)
+
 const (
 	groupSize   = 8
-	ctrlDeleted = 0xfe
 	ctrlEmpty   = 0x80 // 1000_0000 — пустой слот.
 	ctrlH2Mask  = 0x7f // 0111_1111 — маска семи младших битов.
-
+	ctrlDeleted = 0xfe
 )
 
 type group struct {
@@ -14,7 +18,7 @@ type group struct {
 }
 
 type slot struct {
-	keyHash uint64
+	keyHash uint64 //for further re-balancing
 
 	key   string
 	value int
@@ -34,28 +38,43 @@ func splitHash(hash uint64) (h1 uint64, h2 byte) {
 }
 
 func (g *group) find(key string, h2 byte) (int, bool) {
-	for i, ctrl := range g.ctrl {
-		if ctrl == h2 && g.slots[i].key == key {
+	matches := g.matchCtrl(h2)
+	for matches != 0 {
+		i := bits.TrailingZeros64(matches) / 8
+		if g.slots[i].key == key {
 			return i, true
 		}
+		matches &= matches - 1 // Сбрасываем крайнюю правую единицу.
 	}
 	return 0, false
 }
 
+// SWAR (SIMD Within A Register)
+func (g *group) matchCtrl(h2 byte) uint64 {
+	const (
+		highBitInEachByte      = 0x8080_8080_8080_8080
+		lowSevenBitsInEachByte = 0x7f7f_7f7f_7f7f_7f7f
+		oneInEachByte          = 0x0101_0101_0101_0101
+	)
+	packedCtrl := binary.LittleEndian.Uint64(g.ctrl[:])
+	repeatedH2 := uint64(h2) * oneInEachByte
+	invertedDiff := ^(packedCtrl ^ repeatedH2)
+	sum := (invertedDiff & lowSevenBitsInEachByte) + oneInEachByte
+	return sum & invertedDiff & highBitInEachByte
+}
+
 func (g *group) firstEmpty() (int, bool) {
-	for i, ctrl := range g.ctrl {
-		if ctrl == ctrlEmpty {
-			return i, true
-		}
+	matches := g.matchCtrl(ctrlEmpty)
+	if matches != 0 {
+		return bits.TrailingZeros64(matches) / 8, true
 	}
 	return 0, false
 }
 
 func (g *group) firstDeleted() (int, bool) {
-	for i, ctrl := range g.ctrl {
-		if ctrl == ctrlDeleted {
-			return i, true
-		}
+	matches := g.matchCtrl(ctrlDeleted)
+	if matches != 0 {
+		return bits.TrailingZeros64(matches) / 8, true
 	}
 	return 0, false
 }
