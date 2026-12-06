@@ -1,12 +1,68 @@
 package main
 
+import "hash/maphash"
+
 const (
 	maxAvgGroupLoad           = groupSize - 1
 	tombstoneCleanupThreshold = 25
 )
 
+type SwissMap struct {
+	directory   []*table
+	globalDepth uint8
+	seed        maphash.Seed
+}
+
+func NewSwissMap() *SwissMap {
+	return &SwissMap{
+		directory:   []*table{newTable(1)},
+		globalDepth: 0,
+		seed:        maphash.MakeSeed()}
+}
+
+func (m *SwissMap) Put(key string, value int) {
+	hash := maphash.String(m.seed, key)
+
+	for {
+		t := m.tableFor(hash)
+		sizeBefore := t.size
+
+		if !t.tryPut(key, value, hash) {
+			t.rehash(m, hash)
+			continue
+		}
+
+		if t.size == sizeBefore {
+			return // Обновили значение существующего ключа.
+		}
+
+		loadLimit := t.groupsCount() * maxAvgGroupLoad
+		if t.size > loadLimit {
+			t.rehash(m, hash)
+		} else {
+			t.cleanupTombstonesIfNeeded(loadLimit)
+		}
+		return
+	}
+}
+
+func (t *table) rehash(m *SwissMap, hash uint64) {
+	t.rebuild(2 * t.groupsCount())
+}
+
+func (m *SwissMap) Get(key string) (int, bool) {
+	hash := maphash.String(m.seed, key)
+	return m.tableFor(hash).get(key, hash)
+}
+
+func (m *SwissMap) Delete(key string) bool {
+	hash := maphash.String(m.seed, key)
+	return m.tableFor(hash).delete(key, hash)
+}
+
 type table struct {
 	groups     []group
+	localDepth uint8
 	size       int
 	tombstones int
 }
@@ -20,6 +76,13 @@ func newTable(groupCount int) *table {
 		t.groups[i] = newGroup()
 	}
 	return t
+}
+
+func (m *SwissMap) tableFor(hash uint64) *table {
+	if m.globalDepth == 0 {
+		return m.directory[0]
+	}
+	return m.directory[hash>>(64-m.globalDepth)]
 }
 
 func (t *table) groupsCount() int {
