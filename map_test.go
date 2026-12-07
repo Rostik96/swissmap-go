@@ -88,3 +88,38 @@ func TestSwissMapTableFor(t *testing.T) {
 		}
 	})
 }
+
+func TestSwissMapDoubleDirectoryPreservesRouting(t *testing.T) {
+	a, b := newTable(1), newTable(1)
+	m := &SwissMap{directory: []*table{a, b}, globalDepth: 1}
+	hashes := []uint64{
+		0b00 << 62,
+		0b01 << 62,
+		0b10 << 62,
+		0b11 << 62,
+	}
+	before := make([]*table, len(hashes))
+	for i, hash := range hashes {
+		before[i] = m.tableFor(hash)
+	}
+
+	m.doubleDirectory()
+
+	if got := m.globalDepth; got != 2 {
+		t.Errorf("globalDepth = %d, want 2", got)
+	}
+	wantDirectory := []*table{a, a, b, b}
+	if got := len(m.directory); got != len(wantDirectory) {
+		t.Fatalf("directory length = %d, want %d", got, len(wantDirectory))
+	}
+	for i, want := range wantDirectory {
+		if got := m.directory[i]; got != want {
+			t.Errorf("directory[%d] = %p, want %p", i, got, want)
+		}
+	}
+	for i, hash := range hashes {
+		if got := m.tableFor(hash); got != before[i] {
+			t.Errorf("tableFor(%#016x) after doubling = %p, before = %p", hash, got, before[i])
+		}
+	}
+}

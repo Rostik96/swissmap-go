@@ -20,6 +20,16 @@ func NewSwissMap() *SwissMap {
 		seed:        maphash.MakeSeed()}
 }
 
+func (m *SwissMap) doubleDirectory() {
+	directory := make([]*table, 2*len(m.directory))
+	for i, d := range m.directory {
+		directory[2*i] = d
+		directory[2*i+1] = d
+	}
+	m.directory = directory
+	m.globalDepth++
+}
+
 func (m *SwissMap) Put(key string, value int) {
 	hash := maphash.String(m.seed, key)
 
