@@ -1,6 +1,7 @@
 package main
 
 import (
+	"hash/maphash"
 	"strconv"
 	"testing"
 )
@@ -121,5 +122,144 @@ func TestSwissMapDoubleDirectoryPreservesRouting(t *testing.T) {
 		if got := m.tableFor(hash); got != before[i] {
 			t.Errorf("tableFor(%#016x) after doubling = %p, before = %p", hash, got, before[i])
 		}
+	}
+}
+
+func TestSwissMapPutSplitsAtTableLoadLimit(t *testing.T) {
+	m := NewSwissMap()
+	const loadLimit = maxGroupsPerTable * maxAvgGroupLoad
+	for i := range loadLimit {
+		m.Put(strconv.Itoa(i), i)
+	}
+	if len(m.directory) != 1 || m.globalDepth != 0 {
+		t.Fatalf("after %d inserts: directory length = %d, globalDepth = %d, want (1, 0)",
+			loadLimit, len(m.directory), m.globalDepth)
+	}
+
+	m.Put(strconv.Itoa(loadLimit), loadLimit)
+
+	if len(m.directory) != 2 || m.globalDepth != 1 {
+		t.Fatalf("after %d inserts: directory length = %d, globalDepth = %d, want (2, 1)",
+			loadLimit+1, len(m.directory), m.globalDepth)
+	}
+	for i := range loadLimit + 1 {
+		key := strconv.Itoa(i)
+		if value, found := m.Get(key); value != i || !found {
+			t.Errorf("Get(%q) after split = (%d, %t), want (%d, true)", key, value, found, i)
+		}
+	}
+}
+
+func TestSwissMapPutRetriesWhenFirstSplitLeavesTableFull(t *testing.T) {
+	m := NewSwissMap()
+	full := newTable(maxGroupsPerTable)
+	m.directory[0] = full
+
+	var existing []string
+	var newKey string
+	for i := range 4096 {
+		key := strconv.Itoa(i)
+		hash := maphash.String(m.seed, key)
+		switch hash >> 62 {
+		case 0b00:
+			if len(existing) < full.capacity() {
+				if !full.tryPut(key, len(existing), hash) {
+					t.Fatalf("could not prepare full table: tryPut(%q) returned false", key)
+				}
+				existing = append(existing, key)
+			}
+		case 0b01:
+			newKey = key
+		}
+		if len(existing) == full.capacity() && newKey != "" {
+			break
+		}
+	}
+	if len(existing) != full.capacity() || newKey == "" {
+		t.Fatal("could not find enough keys with prefixes 00 and 01")
+	}
+
+	// После первого split все ключи с префиксом 00 остаются вместе.
+	m.Put(newKey, 42)
+
+	if value, found := m.Get(newKey); !found || value != 42 {
+		t.Errorf("Get(%q) after Put = (%d, %t), want (42, true)", newKey, value, found)
+	}
+	for want, key := range existing {
+		if value, found := m.Get(key); !found || value != want {
+			t.Errorf("Get(%q) after split = (%d, %t), want (%d, true)", key, value, found, want)
+		}
+	}
+}
+
+func TestSwissMapSplitTableDoublesDirectory(t *testing.T) {
+	m := NewSwissMap()
+	old := m.directory[0]
+	const leftHash, rightHash, deletedHash uint64 = 0, 1 << 63, 1
+	if !old.tryPut("left", 10, leftHash) || !old.tryPut("right", 20, rightHash) ||
+		!old.tryPut("deleted", 30, deletedHash) || !old.delete("deleted", deletedHash) {
+		t.Fatal("could not prepare table for split")
+	}
+
+	old.split(m, rightHash)
+
+	if got := len(m.directory); got != 2 || m.globalDepth != 1 {
+		t.Fatalf("directory length = %d, globalDepth = %d, want (2, 1)", got, m.globalDepth)
+	}
+	left, right := m.tableFor(leftHash), m.tableFor(rightHash)
+	if left == old || right == old || left == right {
+		t.Fatal("split must route to two distinct new tables")
+	}
+	for i, child := range m.directory {
+		if child.localDepth != 1 || child.size != 1 || child.tombstones != 0 {
+			t.Errorf("directory[%d]: localDepth = %d, size = %d, tombstones = %d, want (1, 1, 0)",
+				i, child.localDepth, child.size, child.tombstones)
+		}
+	}
+	if value, found := left.get("left", leftHash); !found || value != 10 {
+		t.Errorf("left.get(left) = (%d, %t), want (10, true)", value, found)
+	}
+	if value, found := right.get("right", rightHash); !found || value != 20 {
+		t.Errorf("right.get(right) = (%d, %t), want (20, true)", value, found)
+	}
+}
+
+func TestSwissMapSplitTableReusesDirectory(t *testing.T) {
+	left := newTable(1).withLocalDepth(1)
+	old := newTable(2).withLocalDepth(1)
+	m := &SwissMap{
+		directory:   []*table{left, left, left, left, old, old, old, old},
+		globalDepth: 3,
+	}
+	const firstHash, secondHash uint64 = 0b101 << 61, 0b110 << 61
+	if !old.tryPut("first", 10, firstHash) || !old.tryPut("second", 20, secondHash) {
+		t.Fatal("could not prepare table for split")
+	}
+
+	old.split(m, secondHash)
+
+	if got := len(m.directory); got != 8 || m.globalDepth != 3 {
+		t.Fatalf("directory length = %d, globalDepth = %d, want (8, 3)", got, m.globalDepth)
+	}
+	first, second := m.tableFor(firstHash), m.tableFor(secondHash)
+	if first == old || second == old || first == second || first == left || second == left {
+		t.Fatal("split must route to two distinct new tables")
+	}
+	wantDirectory := []*table{left, left, left, left, first, first, second, second}
+	for i, want := range wantDirectory {
+		if got := m.directory[i]; got != want {
+			t.Errorf("directory[%d] = %p, want %p", i, got, want)
+		}
+	}
+	for _, child := range []*table{first, second} {
+		if child.localDepth != 2 || child.groupsCount() != 2 {
+			t.Errorf("localDepth = %d, groups = %d, want (2, 2)", child.localDepth, child.groupsCount())
+		}
+	}
+	if value, found := first.get("first", firstHash); !found || value != 10 {
+		t.Errorf("first.get(first) = (%d, %t), want (10, true)", value, found)
+	}
+	if value, found := second.get("second", secondHash); !found || value != 20 {
+		t.Errorf("second.get(second) = (%d, %t), want (20, true)", value, found)
 	}
 }

@@ -5,6 +5,7 @@ import "hash/maphash"
 const (
 	maxAvgGroupLoad           = groupSize - 1
 	tombstoneCleanupThreshold = 25
+	maxGroupsPerTable         = 2
 )
 
 type SwissMap struct {
@@ -56,8 +57,12 @@ func (m *SwissMap) Put(key string, value int) {
 	}
 }
 
-func (t *table) rehash(m *SwissMap, hash uint64) {
-	t.rebuild(2 * t.groupsCount())
+func (t *table) rehash(m *SwissMap, hash uint64) { // Не пересчитывает, а переразмещает ключи при росте или разделении таблицы; go sources compatible.
+	if 2*t.groupsCount() <= maxGroupsPerTable {
+		t.rebuild(2 * t.groupsCount())
+		return
+	}
+	t.split(m, hash)
 }
 
 func (m *SwissMap) Get(key string) (int, bool) {
@@ -93,6 +98,52 @@ func (m *SwissMap) tableFor(hash uint64) *table {
 		return m.directory[0]
 	}
 	return m.directory[hash>>(64-m.globalDepth)]
+}
+
+func (t *table) split(m *SwissMap, hash uint64) {
+	newDepth := t.localDepth + 1
+	left := newTable(t.groupsCount()).withLocalDepth(newDepth)
+	right := newTable(t.groupsCount()).withLocalDepth(newDepth)
+	for _, group := range t.groups {
+		for i, fingerprint := range group.ctrl {
+			if fingerprint == ctrlEmpty || fingerprint == ctrlDeleted {
+				continue
+			}
+			slot := group.slots[i]
+			var ok bool
+			if (slot.keyHash>>(64-newDepth))&1 == 0 {
+				ok = left.tryPut(slot.key, slot.value, slot.keyHash)
+			} else {
+				ok = right.tryPut(slot.key, slot.value, slot.keyHash)
+			}
+			if !ok {
+				panic("split: no room for migrated key")
+			}
+		}
+	}
+	m.installTableSplit(t, left, right, hash)
+}
+
+func (m *SwissMap) installTableSplit(old, left, right *table, hash uint64) {
+	if old.localDepth == m.globalDepth {
+		m.doubleDirectory()
+	}
+	index := int(hash >> (64 - m.globalDepth))
+	count := 1 << (m.globalDepth - old.localDepth)
+	start := index - index%count
+	mid := start + count/2
+	end := start + count
+	for i := start; i < mid; i++ {
+		m.directory[i] = left
+	}
+	for i := mid; i < end; i++ {
+		m.directory[i] = right
+	}
+}
+
+func (t *table) withLocalDepth(depth uint8) *table {
+	t.localDepth = depth
+	return t
 }
 
 func (t *table) groupsCount() int {
