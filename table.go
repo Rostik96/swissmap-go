@@ -94,50 +94,48 @@ func newTable(groupCount int) *table {
 }
 
 func (m *SwissMap) tableFor(hash uint64) *table {
-	if m.globalDepth == 0 {
-		return m.directory[0]
-	}
-	return m.directory[hash>>(64-m.globalDepth)]
+	return m.directory[hashPrefix(hash, m.globalDepth)]
+}
+
+func hashPrefix(hash uint64, depth uint8) uint64 {
+	return hash >> (64 - depth)
 }
 
 func (t *table) split(m *SwissMap, hash uint64) {
 	newDepth := t.localDepth + 1
 	left := newTable(t.groupsCount()).withLocalDepth(newDepth)
 	right := newTable(t.groupsCount()).withLocalDepth(newDepth)
+	children := [2]*table{left, right}
 	for _, group := range t.groups {
 		for i, fingerprint := range group.ctrl {
 			if fingerprint == ctrlEmpty || fingerprint == ctrlDeleted {
 				continue
 			}
 			slot := group.slots[i]
-			var ok bool
-			if (slot.keyHash>>(64-newDepth))&1 == 0 {
-				ok = left.tryPut(slot.key, slot.value, slot.keyHash)
-			} else {
-				ok = right.tryPut(slot.key, slot.value, slot.keyHash)
-			}
-			if !ok {
+			prefix := hashPrefix(slot.keyHash, newDepth)
+			splitBit := prefix & 1
+			if !children[splitBit].tryPut(slot.key, slot.value, slot.keyHash) {
 				panic("split: no room for migrated key")
 			}
 		}
 	}
-	m.installTableSplit(t, left, right, hash)
+	m.installTableSplit(t, children, hash)
 }
 
-func (m *SwissMap) installTableSplit(old, left, right *table, hash uint64) {
+func (m *SwissMap) installTableSplit(old *table, children [2]*table, hash uint64) {
 	if old.localDepth == m.globalDepth {
 		m.doubleDirectory()
 	}
-	index := int(hash >> (64 - m.globalDepth))
+	index := int(hashPrefix(hash, m.globalDepth))
 	count := 1 << (m.globalDepth - old.localDepth)
 	start := index - index%count
-	mid := start + count/2
 	end := start + count
-	for i := start; i < mid; i++ {
-		m.directory[i] = left
-	}
-	for i := mid; i < end; i++ {
-		m.directory[i] = right
+	newDepth := old.localDepth + 1
+	for i := start; i < end; i++ {
+		// i уже содержит globalDepth старших битов хэша.
+		prefix := i >> (m.globalDepth - newDepth)
+		splitBit := prefix & 1
+		m.directory[i] = children[splitBit]
 	}
 }
 
