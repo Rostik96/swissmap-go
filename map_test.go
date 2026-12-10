@@ -2,6 +2,7 @@ package main
 
 import (
 	"hash/maphash"
+	"maps"
 	"strconv"
 	"testing"
 )
@@ -27,6 +28,47 @@ func TestSwissMapPutGetDelete(t *testing.T) {
 	}
 	if m.Delete("alpha") {
 		t.Error("Delete(alpha) returned true for a missing key")
+	}
+}
+
+func TestSwissMapRangeVisitsEachLiveEntryOnce(t *testing.T) {
+	a0 := newTable(1).withLocalDepth(2)
+	a1 := newTable(1).withLocalDepth(2)
+	b := newTable(2).withLocalDepth(1)
+	m := &SwissMap{directory: []*table{a0, a1, b, b}, globalDepth: 2}
+
+	const a1Hash, bHash, deletedHash uint64 = 1 << 62, 1<<63 | 1<<7, 1 << 63
+	if !a0.tryPut("", 0, 0) || !a1.tryPut("alpha", 10, a1Hash) ||
+		!b.tryPut("beta", 20, bHash) || !b.tryPut("deleted", 30, deletedHash) ||
+		!b.delete("deleted", deletedHash) {
+		t.Fatal("could not prepare tables for iteration")
+	}
+
+	got := make(map[string]int)
+	for key, value := range m.Range {
+		if _, seen := got[key]; seen {
+			t.Fatalf("Range visited key %q more than once", key)
+		}
+		got[key] = value
+	}
+	want := map[string]int{"": 0, "alpha": 10, "beta": 20}
+	if !maps.Equal(got, want) {
+		t.Errorf("Range entries = %v, want %v", got, want)
+	}
+}
+
+func TestSwissMapRangeStopsOnBreak(t *testing.T) {
+	m := NewSwissMap()
+	m.Put("alpha", 10)
+	m.Put("beta", 20)
+
+	visits := 0
+	for range m.Range {
+		visits++
+		break
+	}
+	if visits != 1 {
+		t.Errorf("Range visited %d entries before stopping, want 1", visits)
 	}
 }
 
@@ -58,69 +100,6 @@ func TestSwissMapKeepsKeysAfterGrowth(t *testing.T) {
 		}
 		if value, found := m.Get(key); value != want || !found {
 			t.Errorf("Get(%q) after growth = (%d, %t), want (%d, true)", key, value, found, want)
-		}
-	}
-}
-
-func TestSwissMapTableFor(t *testing.T) {
-	t.Run("zero depth", func(t *testing.T) {
-		m := NewSwissMap()
-		const hash uint64 = 0xffff_ffff_ffff_ffff
-		if got := m.tableFor(hash); got != m.directory[0] {
-			t.Errorf("tableFor(%#016x) = %p, want %p", hash, got, m.directory[0])
-		}
-	})
-
-	t.Run("two high bits", func(t *testing.T) {
-		m := &SwissMap{
-			directory:   []*table{newTable(1), newTable(1), newTable(1), newTable(1)},
-			globalDepth: 2,
-		}
-		// Меняем только два старших бита. Остальные 62 бита одинаковы.
-		for index, hash := range []uint64{
-			0x3fff_ffff_ffff_ffff, // 00
-			0x7fff_ffff_ffff_ffff, // 01
-			0xbfff_ffff_ffff_ffff, // 10
-			0xffff_ffff_ffff_ffff, // 11
-		} {
-			if got, want := m.tableFor(hash), m.directory[index]; got != want {
-				t.Errorf("tableFor(%#016x) = %p, want directory[%d] (%p)", hash, got, index, want)
-			}
-		}
-	})
-}
-
-func TestSwissMapDoubleDirectoryPreservesRouting(t *testing.T) {
-	a, b := newTable(1), newTable(1)
-	m := &SwissMap{directory: []*table{a, b}, globalDepth: 1}
-	hashes := []uint64{
-		0b00 << 62,
-		0b01 << 62,
-		0b10 << 62,
-		0b11 << 62,
-	}
-	before := make([]*table, len(hashes))
-	for i, hash := range hashes {
-		before[i] = m.tableFor(hash)
-	}
-
-	m.doubleDirectory()
-
-	if got := m.globalDepth; got != 2 {
-		t.Errorf("globalDepth = %d, want 2", got)
-	}
-	wantDirectory := []*table{a, a, b, b}
-	if got := len(m.directory); got != len(wantDirectory) {
-		t.Fatalf("directory length = %d, want %d", got, len(wantDirectory))
-	}
-	for i, want := range wantDirectory {
-		if got := m.directory[i]; got != want {
-			t.Errorf("directory[%d] = %p, want %p", i, got, want)
-		}
-	}
-	for i, hash := range hashes {
-		if got := m.tableFor(hash); got != before[i] {
-			t.Errorf("tableFor(%#016x) after doubling = %p, before = %p", hash, got, before[i])
 		}
 	}
 }
@@ -188,6 +167,69 @@ func TestSwissMapPutRetriesWhenFirstSplitLeavesTableFull(t *testing.T) {
 	for want, key := range existing {
 		if value, found := m.Get(key); !found || value != want {
 			t.Errorf("Get(%q) after split = (%d, %t), want (%d, true)", key, value, found, want)
+		}
+	}
+}
+
+func TestSwissMapTableFor(t *testing.T) {
+	t.Run("zero depth", func(t *testing.T) {
+		m := NewSwissMap()
+		const hash uint64 = 0xffff_ffff_ffff_ffff
+		if got := m.tableFor(hash); got != m.directory[0] {
+			t.Errorf("tableFor(%#016x) = %p, want %p", hash, got, m.directory[0])
+		}
+	})
+
+	t.Run("two high bits", func(t *testing.T) {
+		m := &SwissMap{
+			directory:   []*table{newTable(1), newTable(1), newTable(1), newTable(1)},
+			globalDepth: 2,
+		}
+		// Меняем только два старших бита. Остальные 62 бита одинаковы.
+		for index, hash := range []uint64{
+			0x3fff_ffff_ffff_ffff, // 00
+			0x7fff_ffff_ffff_ffff, // 01
+			0xbfff_ffff_ffff_ffff, // 10
+			0xffff_ffff_ffff_ffff, // 11
+		} {
+			if got, want := m.tableFor(hash), m.directory[index]; got != want {
+				t.Errorf("tableFor(%#016x) = %p, want directory[%d] (%p)", hash, got, index, want)
+			}
+		}
+	})
+}
+
+func TestSwissMapDoubleDirectoryPreservesRouting(t *testing.T) {
+	a, b := newTable(1), newTable(1)
+	m := &SwissMap{directory: []*table{a, b}, globalDepth: 1}
+	hashes := []uint64{
+		0b00 << 62,
+		0b01 << 62,
+		0b10 << 62,
+		0b11 << 62,
+	}
+	before := make([]*table, len(hashes))
+	for i, hash := range hashes {
+		before[i] = m.tableFor(hash)
+	}
+
+	m.doubleDirectory()
+
+	if got := m.globalDepth; got != 2 {
+		t.Errorf("globalDepth = %d, want 2", got)
+	}
+	wantDirectory := []*table{a, a, b, b}
+	if got := len(m.directory); got != len(wantDirectory) {
+		t.Fatalf("directory length = %d, want %d", got, len(wantDirectory))
+	}
+	for i, want := range wantDirectory {
+		if got := m.directory[i]; got != want {
+			t.Errorf("directory[%d] = %p, want %p", i, got, want)
+		}
+	}
+	for i, hash := range hashes {
+		if got := m.tableFor(hash); got != before[i] {
+			t.Errorf("tableFor(%#016x) after doubling = %p, before = %p", hash, got, before[i])
 		}
 	}
 }

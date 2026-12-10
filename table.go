@@ -75,6 +75,28 @@ func (m *SwissMap) Delete(key string) bool {
 	return m.tableFor(hash).delete(key, hash)
 }
 
+// Range passes each key and value to yield until it returns false.
+// The map must stay unchanged during the iteration.
+func (m *SwissMap) Range(yield func(key string, value int) bool) {
+	for i := 0; i < len(m.directory); {
+		t := m.directory[i]
+		for groupIndex := range t.groups {
+			g := &t.groups[groupIndex]
+			for slotIndex, fingerprint := range g.ctrl {
+				if fingerprint == ctrlEmpty || fingerprint == ctrlDeleted {
+					continue
+				}
+				s := g.slots[slotIndex]
+				if !yield(s.key, s.value) {
+					return
+				}
+			}
+		}
+		// Пропускаем все ячейки директории, указывающие на эту таблицу.
+		i += 1 << (m.globalDepth - t.localDepth)
+	}
+}
+
 type table struct {
 	groups     []group
 	localDepth uint8
