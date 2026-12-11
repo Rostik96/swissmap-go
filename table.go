@@ -80,20 +80,33 @@ func (m *SwissMap) Delete(key string) bool {
 func (m *SwissMap) Range(yield func(key string, value int) bool) {
 	for i := 0; i < len(m.directory); {
 		t := m.directory[i]
-		for groupIndex := range t.groups {
-			g := &t.groups[groupIndex]
-			for slotIndex, fingerprint := range g.ctrl {
-				if fingerprint == ctrlEmpty || fingerprint == ctrlDeleted {
+		groups := t.groups
+		depthAtStart := m.globalDepth
+
+		// Граница блока в директории на момент входа в таблицу.
+		nextIndex := i + (1 << (depthAtStart - t.localDepth))
+
+		for groupIndex := range groups {
+			g := &groups[groupIndex]
+			for slotIndex := range g.ctrl {
+				ctrl := g.ctrl[slotIndex]
+				if ctrl == ctrlEmpty || ctrl == ctrlDeleted {
 					continue
 				}
+
 				s := g.slots[slotIndex]
-				if !yield(s.key, s.value) {
-					return
+				// Ключ берём из слота, а наличие и значение проверяем в текущей карте.
+				current := m.tableFor(s.keyHash)
+				if value, found := current.get(s.key, s.keyHash); found {
+					if !yield(s.key, value) {
+						return
+					}
 				}
 			}
 		}
-		// Пропускаем все ячейки директории, указывающие на эту таблицу.
-		i += 1 << (m.globalDepth - t.localDepth)
+
+		// Каждое удвоение директории удваивает индекс границы блока.
+		i = nextIndex << (m.globalDepth - depthAtStart)
 	}
 }
 
